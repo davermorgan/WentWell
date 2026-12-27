@@ -369,7 +369,7 @@ describe('live updates', () => {
   it('reach the team, and nobody else', async () => {
     const teamId = await team()
     await server.app.ready()
-    const headers = (user: User) => ({ headers: { cookie: `session=${user.session}`, origin: 'http://localhost:5173' } })
+    const headers = (user: User) => ({ headers: { cookie: `session=${user.session}`, origin: 'http://localhost:5183' } })
     const socket: WebSocket = await server.app.injectWS(`/api/teams/${teamId}/live`, headers(bo))
     const message = new Promise((resolve) => socket.once('message', (data) => resolve(String(data))))
     await retro(teamId)

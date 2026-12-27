@@ -19,7 +19,9 @@ pnpm install
 pnpm dev
 ```
 
-Open <http://localhost:5173>. Sign-in goes to a stand-in for GitHub (`dev/fake-github.ts`) where you can be any of three people. Use a private window to be two at once.
+Open <http://localhost:5183>. Sign-in goes to a stand-in for GitHub (`dev/fake-github.ts`) where you can be any of three people. Use a private window to be two at once.
+
+Ports are chosen to stay clear of other projects: 5183 for the web app, 3100 for the server, 5433 for Postgres and 4010 for the stand-in.
 
 | Command | What it does |
 | --- | --- |

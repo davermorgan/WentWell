@@ -16,7 +16,7 @@ jobs:
           POSTGRES_USER: wentwell
           POSTGRES_PASSWORD: wentwell
           POSTGRES_DB: wentwell
-        ports: ['5432:5432']
+        ports: ['5433:5432']
         options: --health-cmd pg_isready --health-interval 2s --health-retries 20
     steps:
       - uses: actions/checkout@v4

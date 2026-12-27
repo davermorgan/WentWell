@@ -89,6 +89,6 @@ export async function startFakeGitHub(port = 0, { expiresIn = 28_800 } = {}) {
 }
 
 if (import.meta.main) {
-  const { url } = await startFakeGitHub(4010)
+  const { url } = await startFakeGitHub(Number(process.argv[2] ?? 4010))
   console.log(`Stand-in for GitHub on ${url}`)
 }

@@ -3,8 +3,8 @@ import { buildApp } from '../server/app.ts'
 import { loadConfig } from '../server/config.ts'
 import { connect, migrate } from '../server/db.ts'
 
-const DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://wentwell:wentwell@localhost:5432/wentwell'
-const origin = 'http://localhost:5173'
+const DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://wentwell:wentwell@localhost:5433/wentwell'
+const origin = 'http://localhost:5183'
 
 /** Runs something with an empty database of its own. */
 export async function withDatabase(use: (url: string) => Promise<void>) {
