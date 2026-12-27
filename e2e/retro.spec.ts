@@ -12,8 +12,13 @@ async function personIn(browser: Browser, path: string, name: string): Promise<P
 test('a team runs a retro, from comments beforehand to a GitHub issue', async ({ browser }, testInfo) => {
   const shot = (page: Page, name: string) => page.screenshot({ path: testInfo.outputPath(`${name}.png`), fullPage: true })
 
-  // Ada sets up a team and a retro with a column of her own.
+  // Runs share a database, so each has an organisation of its own.
+  const organisation = `Acme ${Date.now()}`
+
+  // Ada sets up an organisation, a team and a retro with a column of her own.
   const ada = await personIn(browser, '/', 'Ada')
+  await ada.getByLabel("New organisation's name").fill(organisation)
+  await ada.getByRole('button', { name: 'Create organisation' }).click()
   await ada.getByLabel("New team's name").fill('Platform')
   await ada.getByRole('button', { name: 'Create team' }).click()
   await expect(ada.getByRole('heading', { name: 'Platform' })).toBeVisible()
@@ -85,4 +90,26 @@ test('a team runs a retro, from comments beforehand to a GitHub issue', async ({
   await bo.getByRole('link', { name: 'Platform' }).click()
   await expect(bo.getByText('Make the build reliable')).toBeVisible()
   await shot(bo, 'team-phone')
+
+  // Ada makes Cy an organisation admin, who can read the retro but not take part until added.
+  await ada.goto('/')
+  await ada.getByRole('region', { name: organisation }).getByRole('link', { name: 'Manage teams and people' }).click()
+  await ada.getByLabel('Add an organisation admin by GitHub username').fill('cy')
+  await ada.getByRole('button', { name: 'Add', exact: true }).click()
+  await expect(ada.getByText('Cy Marlow')).toBeVisible()
+  await shot(ada, 'organisation')
+  const cy = await personIn(browser, new URL(ada.url()).pathname, 'Cy')
+  await cy.getByRole('link', { name: /Platform/ }).click()
+  await expect(cy.getByRole('link', { name: 'New retro' })).toHaveCount(0)
+  await cy.getByRole('link', { name: /Sprint 12/ }).click()
+  await expect(cy.getByText('You can read this as an admin of the organisation')).toBeVisible()
+  await expect(cy.getByRole('button', { name: 'Edit', exact: true })).toHaveCount(0)
+  await cy.getByRole('link', { name: 'add yourself to the team' }).click()
+  await shot(cy, 'team-as-organisation-admin')
+  await cy.getByRole('button', { name: 'Add yourself' }).click()
+  await expect(cy.getByRole('link', { name: 'New retro' })).toBeVisible()
+
+  // Bo is removed, and loses the team.
+  await cy.getByRole('button', { name: 'Remove Bo Lindqvist' }).click()
+  await expect(bo.getByText("you don't have access to it")).toBeVisible()
 })

@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { ColumnView, Outcome, Phase, RetroView } from '../shared/types.ts'
+import { requireMember, requireReader } from './access.ts'
 import { type Context, HttpError, idFrom, notFound, parse } from './http.ts'
-import { membersOf, outcomeFields, requireMember } from './teams.ts'
+import { membersOf, outcomeFields } from './teams.ts'
 
 const title = z.string().trim().min(1).max(120)
 const column = z.object({ title: z.string().trim().min(1).max(80), prompt: z.string().trim().max(200).default('') })
@@ -20,12 +21,17 @@ interface RetroRow {
 }
 
 export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
-  /** The retro, for someone in its team. */
+  /** The retro, for someone taking part in it. */
   async function retroFor(userId: string, id: string): Promise<RetroRow> {
+    const retro = await findRetro(id)
+    await requireMember(sql, retro.teamId, userId)
+    return retro
+  }
+
+  async function findRetro(id: string): Promise<RetroRow> {
     const [retro] = await sql<RetroRow[]>`
       select id, team_id, phase, facilitator_id, current_column_id from retros where id = ${id}`
     if (!retro) throw notFound()
-    await requireMember(sql, retro.teamId, userId)
     return retro
   }
 
@@ -65,7 +71,8 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
 
   app.get('/api/retros/:id', async (request): Promise<RetroView> => {
     const me = request.user.id
-    const { id, teamId } = await retroFor(me, idFrom(request))
+    const { id, teamId } = await findRetro(idFrom(request))
+    const { role } = await requireReader(sql, teamId, me)
     // The columns query reads the phase itself, so a comment is never sent while it should be hidden.
     const [[retro], columns, members, outcomes, carriedOver] = await Promise.all([
       sql<(RetroRow & { title: string; teamName: string; meetingAt: Date | null; createdAt: Date })[]>`
@@ -104,6 +111,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
       meetingAt: retro.meetingAt?.toISOString() ?? null,
       createdAt: retro.createdAt.toISOString(),
       team: { id: teamId, name: retro.teamName },
+      canTakePart: role !== null,
       facilitatorId: retro.facilitatorId,
       currentColumnId: retro.currentColumnId,
       members,

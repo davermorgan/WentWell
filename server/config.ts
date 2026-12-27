@@ -13,7 +13,7 @@ const schema = z.object({
     .string()
     .transform((key) => Buffer.from(key, 'base64'))
     .refine((key) => key.length === 32, 'must be 32 bytes in base64: openssl rand -base64 32'),
-  TEAM_CREATORS: z
+  ORGANISATION_CREATORS: z
     .string()
     .min(1)
     .transform((list) => list.split(',').map((login) => login.trim().toLowerCase())),

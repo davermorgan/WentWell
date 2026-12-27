@@ -9,6 +9,9 @@ export class ApiError extends Error {
   }
 }
 
+/** It was deleted, or this person lost access: don't go on showing the copy from before. */
+export const isGone = (error: Error | null) => error instanceof ApiError && error.code === 'not_found'
+
 export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,

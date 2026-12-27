@@ -2,6 +2,8 @@
 
 Retrospectives for your team. Everyone comments beforehand, the team steps through the comments together, and what you agree becomes learnings, actions and, if you like, GitHub issues.
 
+Organisations have teams, and teams have members. Admins add and remove people, by GitHub username or an invite link. The full rules are in [docs/design-rules.md](docs/design-rules.md).
+
 - **Before:** create a retro from a template or your own columns. Comments stay hidden from everyone else until the meeting starts.
 - **During:** a facilitator moves everyone through the columns, live. Anyone can capture learnings and actions, with an owner and a due date.
 - **After:** a summary of what was said and agreed. Open actions carry over to the team's next retro.
@@ -46,7 +48,7 @@ It's one container (`Dockerfile`) and a Postgres database. Run **one copy** of t
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | From the GitHub App |
 | `GITHUB_APP_SLUG` | The app's name in its GitHub address |
 | `TOKEN_KEY` | Encrypts GitHub tokens in the database: `openssl rand -base64 32`. Changing it means everyone signs in again |
-| `TEAM_CREATORS` | GitHub logins that may create teams, comma separated, or `*` for anyone with a GitHub account |
+| `ORGANISATION_CREATORS` | GitHub logins that may create organisations, comma separated, or `*` for anyone with a GitHub account |
 
 ## About anonymous comments
 

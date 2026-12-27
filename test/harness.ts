@@ -6,26 +6,53 @@ import { connect, migrate } from '../server/db.ts'
 const DATABASE_URL = process.env.TEST_DATABASE_URL ?? 'postgres://wentwell:wentwell@localhost:5432/wentwell'
 const origin = 'http://localhost:5173'
 
-/** A server on an empty database of its own, with a stand-in for GitHub. */
-export async function startServer(options: { creators?: string; tokensExpireIn?: number } = {}) {
+/** Runs something with an empty database of its own. */
+export async function withDatabase(use: (url: string) => Promise<void>) {
+  const database = await createDatabase()
+  try {
+    await use(database.url)
+  } finally {
+    await database.drop()
+  }
+}
+
+async function createDatabase() {
   const name = `wentwell_test_${crypto.randomUUID().replaceAll('-', '')}`
   const admin = connect(DATABASE_URL)
   await admin.unsafe(`create database ${name}`)
   const url = new URL(DATABASE_URL)
   url.pathname = name
-  const sql = connect(url.href)
+  return {
+    url: url.href,
+    async drop() {
+      await admin.unsafe(`drop database ${name}`)
+      await admin.end()
+    },
+  }
+}
+
+/** A team in an organisation of its own, both run by its creator. */
+export async function createTeam(user: User, name = 'Platform') {
+  const organisation = (await user.call('POST', '/organisations', { name: 'Acme' })).body.id
+  return (await user.call('POST', `/organisations/${organisation}/teams`, { name, join: true })).body.id as string
+}
+
+/** A server on an empty database of its own, with a stand-in for GitHub. */
+export async function startServer(options: { creators?: string; tokensExpireIn?: number } = {}) {
+  const database = await createDatabase()
+  const sql = connect(database.url)
   await migrate(sql)
   const fake = await startFakeGitHub(0, { expiresIn: options.tokensExpireIn })
   const config = loadConfig({
     APP_URL: origin,
-    DATABASE_URL: url.href,
+    DATABASE_URL: database.url,
     GITHUB_CLIENT_ID: 'test',
     GITHUB_CLIENT_SECRET: 'test',
     GITHUB_APP_SLUG: 'wentwell',
     GITHUB_URL: fake.url,
     GITHUB_API_URL: `${fake.url}/api`,
     TOKEN_KEY: Buffer.alloc(32, 7).toString('base64'),
-    TEAM_CREATORS: options.creators ?? '*',
+    ORGANISATION_CREATORS: options.creators ?? '*',
   })
   const app = await buildApp(config, sql, { logger: false })
 
@@ -54,8 +81,7 @@ export async function startServer(options: { creators?: string; tokensExpireIn?:
       await app.close()
       await sql.end()
       await fake.close()
-      await admin.unsafe(`drop database ${name}`)
-      await admin.end()
+      await database.drop()
     },
   }
 }

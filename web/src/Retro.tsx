@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import type { ColumnView, Me, RetroView } from '../../shared/types.ts'
-import { api, useAct, useLive } from './api.ts'
+import { api, isGone, useAct, useLive } from './api.ts'
 import { CommentCard, CommentForm } from './Comments.tsx'
 import { emptyOutcome, OutcomeForm, OutcomeItem } from './Outcomes.tsx'
 import { Button, Dialog, ErrorNote, Field, formatMeeting, fromLocalInput, hue, inputClass, SavedCheckbox, toLocalInput, usePageTitle } from './ui.tsx'
@@ -12,9 +12,9 @@ export function Retro({ me }: { me: Me }) {
   const { data: retro, error } = useQuery({ queryKey: ['retro', id], queryFn: () => api<RetroView>(`/retros/${id}`) })
   const connected = useLive(retro?.team.id)
   usePageTitle(retro?.title)
-  if (!retro) return <ErrorNote error={error} />
+  if (!retro || isGone(error)) return <ErrorNote error={error} />
 
-  const facilitating = retro.facilitatorId === me.id
+  const facilitating = retro.canTakePart && retro.facilitatorId === me.id
   return (
     <>
       {(!connected || error) && (
@@ -23,6 +23,11 @@ export function Retro({ me }: { me: Me }) {
         </p>
       )}
       <Top retro={retro} facilitating={facilitating} />
+      {!retro.canTakePart && (
+        <p className="mb-4 rounded-lg bg-white px-3 py-2">
+          You can read this as an admin of the organisation. To take part, <Link to={`/teams/${retro.team.id}`} className="underline">add yourself to the team</Link>.
+        </p>
+      )}
       {retro.phase === 'collecting' && <Collecting retro={retro} facilitating={facilitating} />}
       {retro.phase === 'discussing' && <Discussing retro={retro} facilitating={facilitating} />}
       {retro.phase === 'closed' && <Summary retro={retro} />}
@@ -62,7 +67,7 @@ function Top({ retro, facilitating }: { retro: RetroView; facilitating: boolean 
         <span>{facilitating ? "You're facilitating" : `Facilitated by ${facilitator?.name ?? 'someone who has left'}`}</span>
         {facilitating ? (
           <Button look="quiet" onClick={() => setEditing(true)}>Edit retro</Button>
-        ) : (
+        ) : retro.canTakePart && (
           <Button look="quiet" disabled={act.busy} onClick={() => confirm('Take over as facilitator?') && act.run(() => api(`/retros/${retro.id}/facilitate`, 'POST'))}>
             Take over
           </Button>
@@ -118,12 +123,12 @@ function Collecting({ retro, facilitating }: { retro: RetroView; facilitating: b
   const [adding, setAdding] = useState(false)
   return (
     <>
-      <p className="mb-4 text-muted">Add your comments before the meeting. Nobody else can read them until it starts.</p>
+      <p className="mb-4 text-muted">Add your comments before the meeting. Nobody else can read them until it starts. After that, your team and the organisation's admins can.</p>
       <div className={board}>
         {retro.columns.map((column, index) => (
           <section key={column.id} aria-label={column.title} className="flex flex-col gap-3 rounded-xl border-t-8 bg-white/60 p-4" style={{ borderColor: hue(index) }}>
             <ColumnHead retro={retro} column={column} index={index} facilitating={facilitating} />
-            <CommentForm column={column} />
+            {retro.canTakePart && <CommentForm column={column} />}
             <ul className="space-y-2">
               {column.comments.map((comment) => <CommentCard key={comment.id} comment={comment} editable />)}
             </ul>
@@ -241,7 +246,8 @@ function Discussing({ retro, facilitating }: { retro: RetroView; facilitating: b
           {column.comments.length === 0 && <p className="text-muted">No comments here. Anything to add?</p>}
           <ul className="space-y-3 text-lg">
             {column.comments.map((comment) => (
-              <CommentCard key={comment.id} comment={comment} editable>
+              <CommentCard key={comment.id} comment={comment} editable={retro.canTakePart}>
+                {retro.canTakePart && <>
                 <label className="flex items-center gap-1.5">
                   <SavedCheckbox
                     checked={comment.discussed}
@@ -250,10 +256,11 @@ function Discussing({ retro, facilitating }: { retro: RetroView; facilitating: b
                   Discussed
                 </label>
                 <Button look="quiet" onClick={() => setPrefill({ key: prefill.key + 1, body: comment.body })}>Capture this</Button>
+                </>}
               </CommentCard>
             ))}
           </ul>
-          <CommentForm key={column.id} column={column} />
+          {retro.canTakePart && <CommentForm key={column.id} column={column} />}
           {facilitating && (
             <div className="flex justify-between border-t border-line pt-4">
               <Button disabled={!previous || act.busy} onClick={() => previous && goTo(previous.id)}>Back</Button>
@@ -266,7 +273,7 @@ function Discussing({ retro, facilitating }: { retro: RetroView; facilitating: b
           )}
         </section>
         <aside className="space-y-6">
-          <section className="rounded-xl bg-white p-4">
+          {retro.canTakePart && <section className="rounded-xl bg-white p-4">
             <h2 className="mb-3 text-lg font-bold">Capture</h2>
             <OutcomeForm
               key={prefill.key}
@@ -279,7 +286,7 @@ function Discussing({ retro, facilitating }: { retro: RetroView; facilitating: b
                 Boolean(await capture.run(() => api(`/retros/${retro.id}/outcomes`, 'POST', { ...draft, columnId: column.id })))
               }
             />
-          </section>
+          </section>}
           <Outcomes retro={retro} />
           <CarriedOver retro={retro} />
         </aside>
@@ -297,7 +304,7 @@ function Outcomes({ retro }: { retro: RetroView }) {
         <h2 className="mb-2 text-lg font-bold">{title}</h2>
         {outcomes.length === 0 && <p className="text-muted">None captured.</p>}
         <ul className="space-y-2">
-          {outcomes.map((outcome) => <OutcomeItem key={outcome.id} outcome={outcome} members={retro.members} teamId={retro.team.id} />)}
+          {outcomes.map((outcome) => <OutcomeItem key={outcome.id} outcome={outcome} members={retro.members} teamId={retro.team.id} editable={retro.canTakePart} />)}
         </ul>
       </section>
     )
@@ -310,7 +317,7 @@ function CarriedOver({ retro }: { retro: RetroView }) {
     <section aria-label="Still open from earlier retros">
       <h2 className="mb-2 text-lg font-bold">Still open from earlier retros</h2>
       <ul className="space-y-2">
-        {retro.carriedOver.map((outcome) => <OutcomeItem key={outcome.id} outcome={outcome} members={retro.members} teamId={retro.team.id} showRetro />)}
+        {retro.carriedOver.map((outcome) => <OutcomeItem key={outcome.id} outcome={outcome} members={retro.members} teamId={retro.team.id} editable={retro.canTakePart} showRetro />)}
       </ul>
     </section>
   )

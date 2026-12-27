@@ -10,6 +10,7 @@ import type { Sql } from './db.ts'
 import { GitHub } from './github.ts'
 import { HttpError } from './http.ts'
 import { Live } from './live.ts'
+import { organisationRoutes } from './organisations.ts'
 import { outcomeRoutes } from './outcomes.ts'
 import { retroRoutes } from './retros.ts'
 import { teamRoutes } from './teams.ts'
@@ -58,6 +59,7 @@ export async function buildApp(config: Config, sql: Sql, { logger = true } = {})
   const context = { config, sql, live, github: new GitHub(config, sql) }
   await app.register(async (routes) => {
     authRoutes(routes, context)
+    organisationRoutes(routes, context)
     teamRoutes(routes, context)
     retroRoutes(routes, context)
     outcomeRoutes(routes, context)

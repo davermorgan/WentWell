@@ -21,7 +21,7 @@ export default defineConfig({
         GITHUB_URL: 'http://127.0.0.1:4010',
         GITHUB_API_URL: 'http://127.0.0.1:4010/api',
         TOKEN_KEY: Buffer.alloc(32, 7).toString('base64'),
-        TEAM_CREATORS: '*',
+        ORGANISATION_CREATORS: '*',
       },
     },
   ],

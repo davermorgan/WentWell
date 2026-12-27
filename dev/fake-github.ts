@@ -66,7 +66,10 @@ export async function startFakeGitHub(port = 0, { expiresIn = 28_800 } = {}) {
     const login = grants.get(request.headers.authorization?.replace('Bearer ', '') ?? '')
     if (!login) return json({ message: 'Bad credentials' }, 401)
     const path = url.pathname.replace(/^\/api/, '')
-    if (path === '/user') return json({ ...people.find((person) => person.login === login), avatar_url: null })
+    const username = path === '/user' ? login : /^\/users\/(.+)$/.exec(path)?.[1]?.toLowerCase()
+    const person = people.find((known) => known.login === username)
+    if (person) return json({ ...person, avatar_url: null, type: 'User' })
+    if (username === 'acme') return json({ id: 9, login: 'acme', name: 'Acme', avatar_url: null, type: 'Organization' })
     if (path === '/user/installations') return json({ installations: [{ id: 1 }] })
     if (path === '/user/installations/1/repositories') return json({ repositories: repos })
     const repo = /^\/repos\/(.+)\/issues$/.exec(path)?.[1]

@@ -32,13 +32,13 @@ export function authRoutes(app: FastifyInstance, { config, sql, github }: Contex
   async function currentUser(request: FastifyRequest): Promise<Me | null> {
     const session = request.cookies[sessionCookie]
     if (!session) return null
-    const [user] = await sql<Omit<Me, 'canCreateTeams'>[]>`
+    const [user] = await sql<Omit<Me, 'canCreateOrganisations'>[]>`
       select u.id, u.login, u.name, u.avatar_url
       from sessions s join users u on u.id = s.user_id
       where s.id = ${hash(session)} and s.expires_at > now()`
     if (!user) return null
-    const creators = config.TEAM_CREATORS
-    return { ...user, canCreateTeams: creators.includes('*') || creators.includes(user.login.toLowerCase()) }
+    const creators = config.ORGANISATION_CREATORS
+    return { ...user, canCreateOrganisations: creators.includes('*') || creators.includes(user.login.toLowerCase()) }
   }
 
   app.addHook('onRequest', async (request) => {

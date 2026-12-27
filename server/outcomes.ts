@@ -1,8 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Phase, RepoList } from '../shared/types.ts'
+import { requireMember } from './access.ts'
 import { type Context, HttpError, idFrom, notFound, parse } from './http.ts'
-import { requireMember } from './teams.ts'
 
 const details = z.object({
   kind: z.enum(['learning', 'action']),

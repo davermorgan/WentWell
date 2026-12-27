@@ -70,7 +70,7 @@ export function OutcomeForm(props: {
   )
 }
 
-export function OutcomeItem({ outcome, members, teamId, showRetro }: { outcome: Outcome; members: Member[]; teamId: string; showRetro?: boolean }) {
+export function OutcomeItem({ outcome, members, teamId, editable, showRetro }: { outcome: Outcome; members: Member[]; teamId: string; editable: boolean; showRetro?: boolean }) {
   const act = useAct()
   const [editing, setEditing] = useState(false)
   const [creatingIssue, setCreatingIssue] = useState(false)
@@ -103,6 +103,7 @@ export function OutcomeItem({ outcome, members, teamId, showRetro }: { outcome: 
         <SavedCheckbox
           aria-label={`Done: ${outcome.body}`}
           checked={outcome.done}
+          disabled={!editable}
           onSave={(done) => act.run(() => api(`/outcomes/${outcome.id}/done`, 'PUT', { done }))}
           className="mt-1"
         />
@@ -115,13 +116,15 @@ export function OutcomeItem({ outcome, members, teamId, showRetro }: { outcome: 
             <a href={outcome.issueUrl} target="_blank" rel="noreferrer" className="text-sm font-semibold underline underline-offset-4">
               {outcome.issueRepo}#{outcome.issueNumber}
             </a>
-          ) : (
+          ) : editable && (
             <Button look="quiet" onClick={() => setCreatingIssue(true)}>Create GitHub issue</Button>
           )}
+          {editable && <>
           <Button look="quiet" onClick={() => setEditing(true)}>Edit</Button>
           <Button look="quiet" disabled={act.busy} onClick={() => confirm('Delete this? A GitHub issue made from it stays.') && act.run(() => api(`/outcomes/${outcome.id}`, 'DELETE'))}>
             Delete
           </Button>
+          </>}
         </div>
         <ErrorNote error={act.error} />
       </div>

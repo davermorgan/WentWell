@@ -24,7 +24,7 @@ export class HttpError extends Error {
 }
 
 export const notFound = () =>
-  new HttpError(404, 'not_found', "This doesn't exist, or you're not in the team it belongs to.")
+  new HttpError(404, 'not_found', "This doesn't exist, or you don't have access to it.")
 
 export function parse<T extends z.ZodType>(schema: T, value: unknown): z.output<T> {
   const result = schema.safeParse(value)

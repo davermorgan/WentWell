@@ -2,28 +2,24 @@ import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Member, Outcome, RetroSummary, TeamSummary, TeamView } from '../shared/types.ts'
+import { requireManager, requireMember, requireReader } from './access.ts'
 import type { Sql } from './db.ts'
 import { type Context, HttpError, idFrom, notFound, parse } from './http.ts'
 
-const newInviteCode = () => randomBytes(18).toString('base64url')
+export const newInviteCode = () => randomBytes(18).toString('base64url')
 
-/** Throws unless the user is in the team. Every route goes through this. */
-export async function requireMember(sql: Sql, teamId: string, userId: string): Promise<Member['role']> {
-  const [row] = await sql<{ role: Member['role'] }[]>`
-    select role from team_members where team_id = ${teamId} and user_id = ${userId}`
-  if (!row) throw notFound()
-  return row.role
-}
+export const githubLogin = z
+  .string()
+  .trim()
+  .transform((login) => login.replace(/^@/, ''))
+  .refine((login) => /^[A-Za-z0-9-]{1,39}$/.test(login), "that isn't a GitHub username")
 
-async function requireAdmin(sql: Sql, teamId: string, userId: string) {
-  if ((await requireMember(sql, teamId, userId)) !== 'admin') {
-    throw new HttpError(403, 'admins_only', 'Only team admins can do this.')
-  }
-}
+export const personFields = (sql: Sql) => sql`
+  u.id, u.login, u.name, u.avatar_url, u.access_token is not null as signed_in`
 
 export function membersOf(sql: Sql, teamId: string) {
   return sql<Member[]>`
-    select u.id, u.login, u.name, u.avatar_url, m.role
+    select ${personFields(sql)}, m.role
     from team_members m join users u on u.id = m.user_id
     where m.team_id = ${teamId} order by u.name, u.id`
 }
@@ -32,32 +28,14 @@ export const outcomeFields = (sql: Sql) => sql`
   o.id, o.retro_id, r.title as retro_title, o.column_id, o.kind, o.body, o.owner_id,
   o.due_on::text as due_on, o.done, o.issue_url, o.issue_repo, o.issue_number`
 
-export function teamRoutes(app: FastifyInstance, { sql, live }: Context) {
-  app.get('/api/teams', async (request) => {
-    return sql<TeamSummary[]>`
-      select t.id, t.name from teams t join team_members m on m.team_id = t.id
-      where m.user_id = ${request.user.id} order by t.name, t.id`
-  })
-
-  app.post('/api/teams', async (request) => {
-    if (!request.user.canCreateTeams) {
-      throw new HttpError(403, 'invite_only', 'Ask a team admin for an invite link.')
-    }
-    const { name } = parse(z.object({ name: z.string().trim().min(1).max(80) }), request.body)
-    return sql.begin(async (tx) => {
-      const [team] = await tx<{ id: string }[]>`
-        insert into teams ${tx({ name, inviteCode: newInviteCode() })} returning id`
-      await tx`insert into team_members ${tx({ teamId: team!.id, userId: request.user.id, role: 'admin' })}`
-      return team!
-    })
-  })
-
+export function teamRoutes(app: FastifyInstance, { sql, live, github }: Context) {
   app.get('/api/teams/:id', async (request): Promise<TeamView> => {
     const id = idFrom(request)
-    const role = await requireMember(sql, id, request.user.id)
+    const { role, canManage } = await requireReader(sql, id, request.user.id)
     const [[team], members, retros, openActions] = await Promise.all([
-      sql<{ id: string; name: string; inviteCode: string }[]>`
-        select id, name, invite_code from teams where id = ${id}`,
+      sql<{ id: string; name: string; inviteCode: string; organisation: TeamView['organisation'] }[]>`
+        select t.id, t.name, t.invite_code, json_build_object('id', o.id, 'name', o.name) as organisation
+        from teams t join organisations o on o.id = t.organisation_id where t.id = ${id}`,
       membersOf(sql, id),
       sql<(Omit<RetroSummary, 'meetingAt' | 'createdAt'> & { meetingAt: Date | null; createdAt: Date })[]>`
         select id, title, phase, meeting_at, created_at from retros
@@ -70,7 +48,9 @@ export function teamRoutes(app: FastifyInstance, { sql, live }: Context) {
     if (!team) throw notFound()
     return {
       ...team,
-      inviteCode: role === 'admin' ? team.inviteCode : null,
+      canManage,
+      canTakePart: role !== null,
+      inviteCode: canManage ? team.inviteCode : null,
       members,
       retros: retros.map((retro) => ({
         ...retro,
@@ -83,24 +63,43 @@ export function teamRoutes(app: FastifyInstance, { sql, live }: Context) {
 
   app.post('/api/teams/:id/invite', async (request) => {
     const id = idFrom(request)
-    await requireAdmin(sql, id, request.user.id)
+    await requireManager(sql, id, request.user.id)
     await sql`update teams set invite_code = ${newInviteCode()} where id = ${id}`
     live.changed(id)
     return {}
   })
 
+  app.post('/api/teams/:id/members', async (request) => {
+    const teamId = idFrom(request)
+    await requireManager(sql, teamId, request.user.id)
+    const { login } = parse(z.object({ login: githubLogin }), request.body)
+    const userId = await github.findUser(request.user.id, login)
+    const added = await sql`
+      insert into team_members ${sql({ teamId, userId, role: 'member' })} on conflict do nothing`
+    if (added.count === 0) throw new HttpError(409, 'already_in', `${login} is already in the team.`)
+    live.changed(teamId)
+    return {}
+  })
+
+  app.patch('/api/teams/:id/members/:userId', async (request) => {
+    const id = idFrom(request)
+    await requireManager(sql, id, request.user.id)
+    const { role } = parse(z.object({ role: z.enum(['admin', 'member']) }), request.body)
+    await sql`update team_members set role = ${role} where team_id = ${id} and user_id = ${idFrom(request, 'userId')}`
+    live.changed(id)
+    return {}
+  })
+
+  /** Anyone can leave. Admins can remove others, which replaces the invite link they may have. */
   app.delete('/api/teams/:id/members/:userId', async (request) => {
     const id = idFrom(request)
     const userId = idFrom(request, 'userId')
-    if (userId === request.user.id) await requireMember(sql, id, userId)
-    else await requireAdmin(sql, id, request.user.id)
+    const leaving = userId === request.user.id
+    if (leaving) await requireMember(sql, id, userId)
+    else await requireManager(sql, id, request.user.id)
     await sql.begin(async (tx) => {
-      const admins = await tx<{ userId: string }[]>`
-        select user_id from team_members where team_id = ${id} and role = 'admin' for update`
-      if (admins.length === 1 && admins[0]!.userId === userId) {
-        throw new HttpError(409, 'last_admin', 'You are the only admin, so you can’t leave the team.')
-      }
       await tx`delete from team_members where team_id = ${id} and user_id = ${userId}`
+      if (!leaving) await tx`update teams set invite_code = ${newInviteCode()} where id = ${id}`
     })
     live.changed(id)
     return {}
@@ -125,7 +124,7 @@ export function teamRoutes(app: FastifyInstance, { sql, live }: Context) {
 
   app.get(
     '/api/teams/:id/live',
-    { websocket: true, preValidation: async (request) => void (await requireMember(sql, idFrom(request), request.user.id)) },
+    { websocket: true, preValidation: async (request) => void (await requireReader(sql, idFrom(request), request.user.id)) },
     (socket, request) => live.join(idFrom(request), socket),
   )
 

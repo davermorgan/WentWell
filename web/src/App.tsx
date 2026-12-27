@@ -5,6 +5,7 @@ import { ApiError, api, useAct } from './api.ts'
 import { Home } from './Home.tsx'
 import { Invite } from './Invite.tsx'
 import { NewRetro } from './NewRetro.tsx'
+import { Organisation } from './Organisation.tsx'
 import { Retro } from './Retro.tsx'
 import { Team } from './Team.tsx'
 import { Avatar, Button, buttonClass, ErrorNote, hue, usePageTitle } from './ui.tsx'
@@ -27,6 +28,7 @@ export function App() {
       <main className="mx-auto max-w-7xl px-4 pt-6 pb-20 sm:px-6">
         <Routes>
           <Route path="/" element={<Home me={me} />} />
+          <Route path="/organisations/:id" element={<Organisation me={me} />} />
           <Route path="/teams/:id" element={<Team me={me} />} />
           <Route path="/teams/:id/new" element={<NewRetro />} />
           <Route path="/retros/:id" element={<Retro me={me} />} />

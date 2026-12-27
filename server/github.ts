@@ -4,6 +4,14 @@ import type { Config } from './config.ts'
 import type { Sql } from './db.ts'
 import { HttpError } from './http.ts'
 
+interface Profile {
+  id: number
+  login: string
+  name: string | null
+  avatar_url: string | null
+  type: string
+}
+
 interface Tokens {
   accessToken: string
   refreshToken: string | null
@@ -46,17 +54,30 @@ export class GitHub {
   async signIn(code: string): Promise<string> {
     const tokens = await this.requestTokens({ code })
     if (!tokens) throw new HttpError(400, 'sign_in_failed', 'GitHub sign-in expired. Try again.')
-    const profile = await this.call<{ id: number; login: string; name: string | null; avatar_url: string }>(
-      tokens.accessToken,
-      '/user',
-    )
-    const user = {
+    const profile = await this.call<Profile>(tokens.accessToken, '/user')
+    return this.save({ ...this.userFrom(profile), ...this.encrypted(tokens) })
+  }
+
+  /** The WentWell user with a GitHub username, made if they've never signed in. */
+  async findUser(askerId: string, login: string): Promise<string> {
+    const missing = new HttpError(404, 'no_such_user', `There's nobody on GitHub with the username ${login}.`)
+    const token = await this.tokenFor(askerId)
+    const profile = await this.call<Profile>(token, `/users/${login}`, { missing })
+    if (profile.type !== 'User') throw missing
+    return this.save(this.userFrom(profile))
+  }
+
+  private userFrom(profile: Profile) {
+    return {
+      // Permanent, unlike the username.
       githubId: profile.id,
       login: profile.login,
       name: profile.name || profile.login,
       avatarUrl: profile.avatar_url,
-      ...this.encrypted(tokens),
     }
+  }
+
+  private async save(user: ReturnType<GitHub['userFrom']> & Partial<ReturnType<GitHub['encrypted']>>) {
     const [row] = await this.sql<{ id: string }[]>`
       insert into users ${this.sql(user)}
       on conflict (github_id) do update set ${this.sql(user)}
@@ -86,7 +107,7 @@ export class GitHub {
 
   async createIssue(userId: string, repo: string, issue: { title: string; body: string }) {
     const token = await this.tokenFor(userId)
-    return this.call<{ number: number; html_url: string }>(token, `/repos/${repo}/issues`, issue)
+    return this.call<{ number: number; html_url: string }>(token, `/repos/${repo}/issues`, { body: issue })
   }
 
   private async pages<T>(token: string, path: string, key: string): Promise<T[]> {
@@ -99,7 +120,7 @@ export class GitHub {
     }
   }
 
-  private async call<T>(token: string, path: string, body?: unknown): Promise<T> {
+  private async call<T>(token: string, path: string, { body, missing }: { body?: unknown; missing?: HttpError } = {}): Promise<T> {
     const response = await fetch(this.config.GITHUB_API_URL + path, {
       method: body ? 'POST' : 'GET',
       headers: {
@@ -116,6 +137,7 @@ export class GitHub {
     })
     if (response.status === 401) throw reconnect()
     if (response.status >= 500 || response.status === 429) throw unavailable()
+    if (response.status === 404 && missing) throw missing
     if (!response.ok) {
       throw new HttpError(
         409,

@@ -1,6 +1,8 @@
 export type Phase = 'collecting' | 'discussing' | 'closed'
 export type OutcomeKind = 'learning' | 'action'
 
+export type Role = 'admin' | 'member'
+
 export interface Person {
   id: string
   login: string
@@ -9,11 +11,28 @@ export interface Person {
 }
 
 export interface Me extends Person {
-  canCreateTeams: boolean
+  canCreateOrganisations: boolean
 }
 
 export interface Member extends Person {
-  role: 'admin' | 'member'
+  role: Role
+  /** False for people added by username who haven't been here yet. */
+  signedIn: boolean
+}
+
+export interface OrganisationSummary {
+  id: string
+  name: string
+  canManage: boolean
+  teams: TeamSummary[]
+}
+
+/** Only for the organisation's admins. */
+export interface OrganisationView {
+  id: string
+  name: string
+  teams: (TeamSummary & { memberCount: number })[]
+  people: (Person & { signedIn: boolean; isAdmin: boolean; teams: string[] })[]
 }
 
 export interface TeamSummary {
@@ -46,6 +65,10 @@ export interface Outcome {
 }
 
 export interface TeamView extends TeamSummary {
+  organisation: { id: string; name: string }
+  canManage: boolean
+  /** False for organisation admins who aren't in the team. */
+  canTakePart: boolean
   /** Only sent to admins. */
   inviteCode: string | null
   members: Member[]
@@ -74,6 +97,7 @@ export interface ColumnView {
 
 export interface RetroView extends RetroSummary {
   team: TeamSummary
+  canTakePart: boolean
   facilitatorId: string
   currentColumnId: string | null
   members: Member[]

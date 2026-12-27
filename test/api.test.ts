@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
-import type { RetroView, TeamView } from '../shared/types.ts'
-import { type Server, startServer, type User } from './harness.ts'
+import type { OrganisationSummary, RetroView, TeamView } from '../shared/types.ts'
+import { createTeam, type Server, startServer, type User } from './harness.ts'
 
 let server: Server
 let ada: User
@@ -15,10 +15,10 @@ beforeAll(async () => {
 afterAll(() => server?.stop())
 
 async function team() {
-  const { id } = (await ada.call('POST', '/teams', { name: 'Platform' })).body
+  const id = await createTeam(ada)
   const { inviteCode } = (await ada.call('GET', `/teams/${id}`)).body
   expect((await bo.call('POST', `/invites/${inviteCode}`)).status).toBe(200)
-  return id as string
+  return id
 }
 
 async function retro(teamId: string) {
@@ -47,7 +47,7 @@ describe('signing in', () => {
   it('needs a session, and refuses writes from other sites', async () => {
     expect((await server.app.inject('/api/me')).statusCode).toBe(401)
     for (const headers of [{ origin: 'https://evil.example' }, {}]) {
-      const reply = await server.app.inject({ method: 'POST', url: '/api/teams', payload: { name: 'x' }, cookies: { session: ada.session }, headers })
+      const reply = await server.app.inject({ method: 'POST', url: '/api/organisations', payload: { name: 'x' }, cookies: { session: ada.session }, headers })
       expect(reply.statusCode).toBe(403)
     }
   })
@@ -68,6 +68,7 @@ describe('signing in', () => {
 describe('teams', () => {
   it('are invisible to people outside them', async () => {
     const teamId = await team()
+    const organisation = (await ada.call('GET', `/teams/${teamId}`)).body.organisation.id
     const retroId = await retro(teamId)
     const { columns } = await view(ada, retroId)
     await start(retroId, columns[0]!.id)
@@ -79,7 +80,15 @@ describe('teams', () => {
       ['GET', `/teams/${teamId}/repos`],
       ['POST', `/teams/${teamId}/invite`],
       ['POST', `/teams/${teamId}/retros`, { title: 'x', columns: [{ title: 'x' }] }],
+      ['POST', `/teams/${teamId}/members`, { login: 'cy' }],
+      ['PATCH', `/teams/${teamId}/members/${bo.id}`, { role: 'admin' }],
       ['DELETE', `/teams/${teamId}/members/${bo.id}`],
+      ['GET', `/organisations/${organisation}`],
+      ['POST', `/organisations/${organisation}/teams`, { name: 'x', join: true }],
+      ['POST', `/organisations/${organisation}/admins`, { login: 'cy' }],
+      ['PUT', `/organisations/${organisation}/admins/${bo.id}`],
+      ['DELETE', `/organisations/${organisation}/admins/${ada.id}`],
+      ['DELETE', `/organisations/${organisation}/people/${bo.id}`],
       ['GET', `/retros/${retroId}`],
       ['PATCH', `/retros/${retroId}`, { title: 'x', meetingAt: null }],
       ['DELETE', `/retros/${retroId}`],
@@ -100,7 +109,7 @@ describe('teams', () => {
       ['POST', `/outcomes/${outcome}/issue`, { repo: 'acme/website', title: 'x', body: '' }],
     ]
     for (const call of calls) expect([call[0], call[1], (await cy.call(...call)).status]).toEqual([call[0], call[1], 404])
-    expect((await cy.call('GET', '/teams')).body).toEqual([])
+    expect((await cy.call('GET', '/organisations')).body).toEqual([])
   })
 
   it('only show the invite to admins, and old links stop working', async () => {
@@ -112,12 +121,112 @@ describe('teams', () => {
     expect((await cy.call('POST', `/invites/${old}`)).status).toBe(404)
   })
 
-  it('let people leave, and admins remove them, but keep an admin', async () => {
+  it('let people leave, and admins remove them, which ends their invite link', async () => {
     const id = await team()
+    const link = async () => (await ada.call('GET', `/teams/${id}`)).body.inviteCode as string
+    const first = await link()
     expect((await bo.call('DELETE', `/teams/${id}/members/${ada.id}`)).status).toBe(403)
-    expect((await ada.call('DELETE', `/teams/${id}/members/${ada.id}`)).status).toBe(409)
     expect((await bo.call('DELETE', `/teams/${id}/members/${bo.id}`)).status).toBe(200)
     expect((await bo.call('GET', `/teams/${id}`)).status).toBe(404)
+    expect(await link()).toBe(first)
+    await bo.call('POST', `/invites/${first}`)
+    expect((await ada.call('DELETE', `/teams/${id}/members/${bo.id}`)).status).toBe(200)
+    expect((await bo.call('POST', `/invites/${first}`)).status).toBe(404)
+  })
+
+  it('have admins of their own, who manage only that team', async () => {
+    const id = await team()
+    const { organisation } = (await ada.call('GET', `/teams/${id}`)).body as TeamView
+    expect((await bo.call('POST', `/teams/${id}/members`, { login: 'cy' })).status).toBe(403)
+    expect((await bo.call('PATCH', `/teams/${id}/members/${bo.id}`, { role: 'admin' })).status).toBe(403)
+    await ada.call('PATCH', `/teams/${id}/members/${bo.id}`, { role: 'admin' })
+    expect((await bo.call('POST', `/teams/${id}/members`, { login: '@Cy' })).status).toBe(200)
+    expect((await bo.call('POST', `/teams/${id}/members`, { login: 'cy' })).status).toBe(409)
+    expect((await cy.call('GET', `/teams/${id}`)).body).toMatchObject({ canManage: false, canTakePart: true, inviteCode: null })
+    expect((await bo.call('GET', `/organisations/${organisation.id}`)).status).toBe(404)
+  })
+
+  it('take only real people, who are the same person once they sign in', async () => {
+    const other = await startServer()
+    try {
+      const admin = await other.signIn('ada')
+      const id = await createTeam(admin)
+      const add = async (login: string) => (await admin.call('POST', `/teams/${id}/members`, { login })).status
+      expect([await add('nobody'), await add('acme'), await add('../user')]).toEqual([404, 404, 400])
+      expect(await add('bo')).toBe(200)
+      const members = async () => ((await admin.call('GET', `/teams/${id}`)).body as TeamView).members
+      const before = (await members()).find(({ login }) => login === 'bo')
+      expect(before).toMatchObject({ signedIn: false, role: 'member' })
+      const late = await other.signIn('bo')
+      expect(late.id).toBe(before!.id)
+      expect((await late.call('GET', `/teams/${id}`)).status).toBe(200)
+      expect((await members()).find(({ login }) => login === 'bo')).toMatchObject({ signedIn: true })
+    } finally {
+      await other.stop()
+    }
+  })
+})
+
+describe('organisations', () => {
+  async function organisation() {
+    const teamId = await team()
+    return { teamId, id: ((await ada.call('GET', `/teams/${teamId}`)).body as TeamView).organisation.id }
+  }
+
+  it('show people only the teams they can open', async () => {
+    const { id, teamId } = await organisation()
+    const second = (await ada.call('POST', `/organisations/${id}/teams`, { name: 'Web', join: false })).body.id
+    const mine = async (user: User) =>
+      ((await user.call('GET', '/organisations')).body as OrganisationSummary[]).find((each) => each.id === id)
+    expect(await mine(bo)).toMatchObject({ canManage: false, teams: [{ id: teamId }] })
+    expect(await mine(ada)).toMatchObject({ canManage: true, teams: [{ id: teamId }, { id: second }] })
+    expect((await bo.call('GET', `/teams/${second}`)).status).toBe(404)
+  })
+
+  it('let their admins read every retro, but only take part in their own teams', async () => {
+    const { id, teamId } = await organisation()
+    await ada.call('POST', `/organisations/${id}/admins`, { login: 'cy' })
+    const retroId = await retro(teamId)
+    const columnId = (await view(ada, retroId)).columns[0]!.id
+    await bo.call('POST', `/columns/${columnId}/comments`, { body: 'Secret for now', anonymous: true })
+    expect((await view(cy, retroId)).columns[0]).toMatchObject({ comments: [], hiddenCount: 1 })
+    await start(retroId, columnId)
+    const seen = await view(cy, retroId)
+    expect(seen).toMatchObject({ canTakePart: false, columns: [{ comments: [{ body: 'Secret for now', author: null }] }, {}, {}] })
+
+    expect((await cy.call('POST', `/columns/${columnId}/comments`, { body: 'x' })).status).toBe(403)
+    expect((await cy.call('POST', `/retros/${retroId}/facilitate`)).status).toBe(403)
+    expect((await cy.call('POST', `/retros/${retroId}/outcomes`, { kind: 'learning', body: 'x' })).status).toBe(403)
+    expect((await cy.call('POST', `/teams/${teamId}/members`, { login: 'cy' })).status).toBe(200)
+    expect((await cy.call('POST', `/columns/${columnId}/comments`, { body: 'x' })).status).toBe(200)
+  })
+
+  it('always keep an admin', async () => {
+    const { id } = await organisation()
+    expect((await ada.call('DELETE', `/organisations/${id}/admins/${ada.id}`)).status).toBe(409)
+    expect((await ada.call('DELETE', `/organisations/${id}/people/${ada.id}`)).status).toBe(409)
+    await ada.call('PUT', `/organisations/${id}/admins/${cy.id}`)
+    expect((await cy.call('GET', `/organisations/${id}`)).status).toBe(404) // Not in the organisation.
+    await ada.call('PUT', `/organisations/${id}/admins/${bo.id}`)
+    const both = await Promise.all([
+      ada.call('DELETE', `/organisations/${id}/admins/${bo.id}`),
+      bo.call('DELETE', `/organisations/${id}/admins/${ada.id}`),
+    ])
+    expect(both.filter(({ status }) => status === 200)).toHaveLength(1)
+  })
+
+  it('can remove someone from everything at once', async () => {
+    const { id, teamId } = await organisation()
+    await ada.call('PUT', `/organisations/${id}/admins/${bo.id}`)
+    const { inviteCode } = (await ada.call('GET', `/teams/${teamId}`)).body
+    expect((await ada.call('GET', `/organisations/${id}`)).body.people).toMatchObject([
+      { login: 'ada', isAdmin: true, teams: ['Platform'] },
+      { login: 'bo', isAdmin: true, teams: ['Platform'] },
+    ])
+    expect((await ada.call('DELETE', `/organisations/${id}/people/${bo.id}`)).status).toBe(200)
+    expect((await bo.call('GET', `/teams/${teamId}`)).status).toBe(404)
+    expect((await bo.call('POST', `/invites/${inviteCode}`)).status).toBe(404)
+    expect((await ada.call('GET', `/organisations/${id}`)).body.people).toHaveLength(1)
   })
 })
 
