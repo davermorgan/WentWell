@@ -1,0 +1,12 @@
+# Postgres for development. The app itself runs with `pnpm dev`.
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: wentwell
+      POSTGRES_PASSWORD: wentwell
+      POSTGRES_DB: wentwell
+    ports: ['127.0.0.1:5432:5432']
+    volumes: ['postgres:/var/lib/postgresql']
+volumes:
+  postgres:
