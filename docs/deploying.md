@@ -44,12 +44,28 @@ The domain is set in `locals.zone` in `infra/envs/dev/main.tf` and `infra/envs/l
 
 In the organisation's management account, add an account called `wentwell` (AWS Organizations, then **Add an AWS account**), with an email address that isn't used by any other AWS account.
 
-Sign in to it with administrator access: through IAM Identity Center, or by assuming `OrganizationAccountAccessRole` from the management account. Set up a command-line profile for it, called `wentwell` here:
+In IAM Identity Center, give yourself administrator access to it. Under **AWS accounts**, select `wentwell`, then **Assign users or groups**, and pick yourself and the `AdministratorAccess` permission set. Until then, the account won't be offered when you set up the profile below.
+
+Set up a command-line profile for it, called `wentwell` here:
 
 ```bash
-aws configure sso --profile wentwell    # or edit ~/.aws/config
+aws configure sso --profile wentwell
+```
+
+It asks:
+
+1. **SSO session name.** If `~/.aws/config` already has an `[sso-session <name>]` for this organisation's Identity Center, give that name. The CLI reuses its start URL and region. Otherwise, give a new name, then the start URL from Identity Center's settings, its region, and `sso:account:access` for the scopes.
+2. A browser opens for you to sign in and approve.
+3. **Account:** `wentwell`. **Role:** `AdministratorAccess`.
+4. **Default client Region:** `eu-west-2`. **Output format:** `json`.
+
+Then check it's the new account:
+
+```bash
 aws sts get-caller-identity --profile wentwell
 ```
+
+When the sign-in runs out, `aws sso login --profile wentwell` starts a new one.
 
 ### 3. Bootstrap
 
