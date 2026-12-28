@@ -6,6 +6,7 @@ WentWell: team retrospectives. See README.md for what it does and how to run it,
 - `web/`: React, TanStack Query, Tailwind. Built by Vite into `dist/`, which the server serves.
 - `shared/`: types and templates used by both.
 - `dev/fake-github.ts`: stands in for GitHub in development and tests. Never deployed.
+- `infra/`: Terraform for AWS and Cloudflare. GitHub Actions applies it; see docs/deploying.md.
 
 Rules:
 

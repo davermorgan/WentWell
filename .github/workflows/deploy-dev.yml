@@ -1,0 +1,111 @@
+# Checks the Terraform and plans dev and live on pull requests, and deploys dev
+# on every merge to main. Live deploys from published releases (deploy-live.yml).
+# The plan and deploy jobs are skipped until the one-off setup in
+# docs/deploying.md has set TF_STATE_BUCKET.
+name: Deploy dev
+
+on:
+  pull_request:
+    paths:
+      - infra/**
+      - .github/workflows/deploy*.yml
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  check:
+    name: Check the Terraform
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      - run: terraform -chdir=infra fmt -check -recursive -diff
+      - run: |
+          for dir in infra/bootstrap infra/envs/dev infra/envs/live; do
+            terraform -chdir="$dir" init -backend=false -input=false > /dev/null
+            terraform -chdir="$dir" validate -no-color
+          done
+
+  plan:
+    name: Plan dev and live
+    if: github.event_name == 'pull_request' && vars.TF_STATE_BUCKET != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: plan-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      AWS_REGION: eu-west-2
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PLAN_TOKEN }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      DEV_CLIENT_ID: ${{ vars.DEV_GITHUB_APP_CLIENT_ID }}
+      DEV_SLUG: ${{ vars.DEV_GITHUB_APP_SLUG }}
+      LIVE_CLIENT_ID: ${{ vars.LIVE_GITHUB_APP_CLIENT_ID }}
+      LIVE_SLUG: ${{ vars.LIVE_GITHUB_APP_SLUG }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      # Both are planned even if the first fails, so both are seen at once.
+      - name: Plan
+        run: |
+          status=0
+          for environment in dev live; do
+            echo "::group::Plan $environment"
+            if [ "$environment" = dev ]; then
+              export TF_VAR_github_client_id="$DEV_CLIENT_ID" TF_VAR_github_app_slug="$DEV_SLUG"
+            else
+              export TF_VAR_github_client_id="$LIVE_CLIENT_ID" TF_VAR_github_app_slug="$LIVE_SLUG"
+            fi
+            dir="infra/envs/$environment"
+            # The plan role can only read, so it can't take the state lock.
+            if infra/check-setup.sh "$environment" &&
+              terraform -chdir="$dir" init -backend-config="bucket=$TF_STATE_BUCKET" &&
+              terraform -chdir="$dir" plan -lock=false -no-color -out=tfplan; then
+              {
+                echo "### Terraform plan: $environment"
+                echo '```'
+                terraform -chdir="$dir" show -no-color tfplan
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::The Terraform plan for $environment failed"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit $status
+
+  deploy:
+    name: Deploy
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.TF_STATE_BUCKET != ''
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: dev
+      ref: ${{ github.sha }}
+      role-arn: ${{ vars.AWS_DEV_ROLE_ARN }}
+      github-app-client-id: ${{ vars.DEV_GITHUB_APP_CLIENT_ID }}
+      github-app-slug: ${{ vars.DEV_GITHUB_APP_SLUG }}
+    secrets: inherit

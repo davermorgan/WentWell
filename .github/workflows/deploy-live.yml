@@ -1,0 +1,24 @@
+# Deploys live when a GitHub release is published. Only v* tags may use the
+# live environment (docs/deploying.md).
+name: Deploy live
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    name: Deploy
+    if: vars.TF_STATE_BUCKET != ''
+    uses: ./.github/workflows/deploy.yml
+    with:
+      environment: live
+      ref: ${{ github.event.release.tag_name }}
+      role-arn: ${{ vars.AWS_LIVE_ROLE_ARN }}
+      github-app-client-id: ${{ vars.LIVE_GITHUB_APP_CLIENT_ID }}
+      github-app-slug: ${{ vars.LIVE_GITHUB_APP_SLUG }}
+    secrets: inherit
