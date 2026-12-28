@@ -18,7 +18,8 @@ const sql = connect(config.database)
 const gateway = new GatewayLive(config, sql)
 const app = await buildApp(config, sql, { live: gateway })
 
-export const http = awsLambdaFastify(app, { binaryMimeTypes: ['font/woff2'] })
+// Lambda would otherwise hold each reply until the event loop is empty, which the database's connections never let it be.
+export const http = awsLambdaFastify(app, { binaryMimeTypes: ['font/woff2'], callbackWaitsForEmptyEventLoop: false })
 await app.ready()
 
 export const live = (event: SocketEvent) => gateway.handle(event)

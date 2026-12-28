@@ -97,6 +97,19 @@ it('answers the API and serves the web app, compressed', async () => {
   expect(Buffer.from(woff.body, woff.isBase64Encoded ? 'base64' : 'utf8').subarray(0, 4).toString()).toBe('wOF2')
 })
 
+// Lambda's runtime passes a callback, and holds the reply until the event loop is empty unless told not to.
+// The database's open connections never let it empty, so every request would time out.
+it('replies without waiting for the database connections to close', async () => {
+  const context: { callbackWaitsForEmptyEventLoop?: boolean } = { callbackWaitsForEmptyEventLoop: true }
+  const replied = await new Promise<Result>((resolve, reject) => {
+    const event = { version: '2.0', routeKey: '$default', rawPath: '/healthz', rawQueryString: '', headers: {}, requestContext: { http: { method: 'GET', path: '/healthz' }, stage: '$default' }, isBase64Encoded: false }
+    const handler = bundle.http as (event: unknown, context: unknown, callback: (error: unknown, result: Result) => void) => unknown
+    handler(event, context, (error, result) => (error ? reject(error) : resolve(result)))
+  })
+  expect(replied).toMatchObject({ statusCode: 200 })
+  expect(context.callbackWaitsForEmptyEventLoop).toBe(false)
+})
+
 it('tells connected browsers about changes, until they go', async () => {
   for (const id of ['one=', 'two=']) expect(await socket('$connect', id, await ticket())).toEqual({ statusCode: 200 })
   expect(await socket('$default', 'one=')).toEqual({ statusCode: 200 })
