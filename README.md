@@ -41,7 +41,7 @@ WentWell signs people in, and creates issues as them, with a [GitHub App](https:
 
 ## Where it runs
 
-On AWS, without any servers that are always on: see [docs/architecture.md](docs/architecture.md). `pnpm build:lambda` puts everything the Lambda functions need in `build/lambda`.
+On AWS, without any servers that are always on: see [docs/architecture.md](docs/architecture.md). `pnpm build:lambda` puts everything the Lambda functions need in `build/lambda`, and [docs/deploying.md](docs/deploying.md) says how it's deployed.
 
 | Variable | |
 | --- | --- |

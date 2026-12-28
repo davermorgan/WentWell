@@ -1,0 +1,109 @@
+# Applies one environment's Terraform, then deploys the code: to `migrate`
+# first, which it runs, and only then to `http` and `live`, so the schema is
+# ready before the new version answers anyone (docs/architecture.md). Called by
+# deploy-dev.yml and deploy-live.yml; never run on its own.
+#
+# Signs in to AWS through GitHub's OIDC, so no AWS keys are stored. The job runs
+# in the GitHub environment of the same name, which holds the Cloudflare token
+# that can change DNS and decides which branches and tags may deploy there.
+name: Deploy an environment
+
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: dev or live
+        type: string
+        required: true
+      ref:
+        description: The commit or tag to deploy
+        type: string
+        required: true
+      role-arn:
+        description: The AWS role the job signs in with
+        type: string
+        required: true
+      github-app-client-id:
+        type: string
+        required: true
+      github-app-slug:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: eu-west-2
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  TF_DIR: infra/envs/${{ inputs.environment }}
+  TF_VAR_github_client_id: ${{ inputs.github-app-client-id }}
+  TF_VAR_github_app_slug: ${{ inputs.github-app-slug }}
+
+jobs:
+  deploy:
+    name: Deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: ${{ inputs.environment }}
+      url: ${{ steps.terraform.outputs.app_url }}
+    # One deploy per environment at a time, never stopped part-way:
+    # server/db.ts's migrations rely on it.
+    concurrency:
+      group: deploy-${{ inputs.environment }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:lambda
+      - run: cd build/lambda && zip -qr ../../lambda.zip .
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.17.1
+          terraform_wrapper: false
+      - name: Check the one-off setup
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: infra/check-setup.sh ${{ inputs.environment }}
+      - name: Apply
+        id: terraform
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+        run: |
+          terraform -chdir="$TF_DIR" init -backend-config="bucket=$TF_STATE_BUCKET"
+          terraform -chdir="$TF_DIR" apply -auto-approve -no-color
+          echo "app_url=$(terraform -chdir="$TF_DIR" output -raw app_url)" >> "$GITHUB_OUTPUT"
+          terraform -chdir="$TF_DIR" output -json functions > functions.json
+      - name: Migrate, then deploy
+        run: |
+          upload() {
+            aws lambda update-function-code --function-name "$1" --zip-file fileb://lambda.zip --output text --query LastUpdateStatus
+            aws lambda wait function-updated-v2 --function-name "$1"
+          }
+          migrate="$(jq -r .migrate functions.json)"
+          upload "$migrate"
+          aws lambda invoke --function-name "$migrate" --cli-read-timeout 900 migrate.json > invoked.json
+          cat migrate.json; echo
+          if jq -e 'has("FunctionError")' invoked.json > /dev/null; then
+            echo "::error::The migration failed, so the new version hasn't gone live. See the log of $migrate."
+            exit 1
+          fi
+          upload "$(jq -r .live functions.json)"
+          upload "$(jq -r .http functions.json)"
+      - name: Check it answers
+        run: curl -fsS --retry 10 --retry-delay 6 --retry-all-errors "${{ steps.terraform.outputs.app_url }}/healthz"

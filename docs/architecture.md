@@ -10,11 +10,11 @@ WentWell is one small app that costs next to nothing when nobody is using it. Te
 | Schema changes | A function (`migrate`) that each deploy calls before the new version goes live | On start |
 | Secrets | Parameter Store, under `SECRETS_PATH` | `.env` |
 
-There are two environments: **dev**, updated by every merge to `main`, and **live**, updated by publishing a GitHub release.
+There are two environments: **dev** on `dev.wentwell.app`, updated by every merge to `main`, and **live** on `wentwell.app`, updated by publishing a GitHub release. The Terraform is in `infra/`, and [deploying.md](deploying.md) says how a deploy goes and how to set one up.
 
 ## Live updates
 
-A change sends the word `changed` to everyone looking at the team, and nothing else. Each browser then fetches its own view through the API, which decides what that person may see. Browsers connect with a ticket that's signed by the API, names one team and lasts a minute.
+A change sends the word `changed` to everyone looking at the team, and nothing else. Each browser then fetches its own view through the API, which decides what that person may see. Browsers connect to `live.` in front of the app's address, with a ticket that's signed by the API, names one team and lasts a minute.
 
 ## Living with Aurora DSQL
 
