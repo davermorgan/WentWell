@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
 import type { Me } from '../shared/types.ts'
+import { retry } from './db.ts'
 import { type Context, HttpError } from './http.ts'
 
 declare module 'fastify' {
@@ -77,12 +78,9 @@ export function authRoutes(app: FastifyInstance, { config, sql, github }: Contex
     }
     const session = randomBytes(32).toString('base64url')
     const maxAge = SESSION_DAYS * 24 * 60 * 60
-    await sql`delete from sessions where expires_at < now()`
-    await sql`insert into sessions ${sql({
-      id: hash(session),
-      userId,
-      expiresAt: new Date(Date.now() + maxAge * 1000),
-    })}`
+    const row = { id: hash(session), userId, expiresAt: new Date(Date.now() + maxAge * 1000) }
+    await retry(() => sql`delete from sessions where expires_at < now()`)
+    await retry(() => sql`insert into sessions ${sql(row)}`)
     reply.setCookie(sessionCookie, session, { ...cookie, maxAge })
     return reply.redirect(safePath(returnTo))
   })

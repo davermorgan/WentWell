@@ -1,3 +1,5 @@
+-- Written for both Postgres and Aurora DSQL: see server/db.ts before adding a migration.
+
 create table users (
   id uuid primary key default gen_random_uuid(),
   github_id bigint not null unique,
@@ -18,13 +20,29 @@ create table sessions (
   expires_at timestamptz not null
 );
 
+create table organisations (
+  id uuid primary key default gen_random_uuid(),
+  name text not null,
+  created_at timestamptz not null default now()
+);
+
+-- Everyone else in an organisation is there through its teams.
+create table organisation_admins (
+  organisation_id uuid not null references organisations on delete cascade,
+  user_id uuid not null references users on delete cascade,
+  primary key (organisation_id, user_id)
+);
+create index async on organisation_admins (user_id);
+
 create table teams (
   id uuid primary key default gen_random_uuid(),
+  organisation_id uuid not null references organisations on delete cascade,
   name text not null,
   invite_code text not null unique,
   issue_repo text,
   created_at timestamptz not null default now()
 );
+create index async on teams (organisation_id);
 
 create table team_members (
   team_id uuid not null references teams on delete cascade,
@@ -33,7 +51,7 @@ create table team_members (
   joined_at timestamptz not null default now(),
   primary key (team_id, user_id)
 );
-create index on team_members (user_id);
+create index async on team_members (user_id);
 
 create table retros (
   id uuid primary key default gen_random_uuid(),
@@ -45,7 +63,7 @@ create table retros (
   current_column_id uuid,
   created_at timestamptz not null default now()
 );
-create index on retros (team_id, created_at desc);
+create index async on retros (team_id, created_at);
 
 create table columns (
   id uuid primary key default gen_random_uuid(),
@@ -54,9 +72,11 @@ create table columns (
   prompt text not null default '',
   position int not null
 );
-create index on columns (retro_id, position);
+create index async on columns (retro_id, position);
 
-alter table retros add foreign key (current_column_id) references columns on delete set null;
+-- Not valid only means that existing rows aren't checked, and there are none.
+alter table retros add constraint retros_current_column
+  foreign key (current_column_id) references columns on delete set null not valid;
 
 create table comments (
   id uuid primary key default gen_random_uuid(),
@@ -67,7 +87,7 @@ create table comments (
   discussed boolean not null default false,
   created_at timestamptz not null default now()
 );
-create index on comments (column_id, created_at);
+create index async on comments (column_id, created_at);
 
 create table outcomes (
   id uuid primary key default gen_random_uuid(),
@@ -83,4 +103,4 @@ create table outcomes (
   issue_number int,
   created_at timestamptz not null default now()
 );
-create index on outcomes (retro_id, created_at);
+create index async on outcomes (retro_id, created_at);

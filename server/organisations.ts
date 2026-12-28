@@ -14,14 +14,14 @@ export function organisationRoutes(app: FastifyInstance, { sql, live, github }: 
     const me = request.user.id
     return sql<OrganisationSummary[]>`
       select o.id, o.name, a.user_id is not null as can_manage,
-        coalesce(json_agg(json_build_object('id', t.id, 'name', t.name) order by t.name, t.id)
+        coalesce(json_agg(json_build_object('id', t.id, 'name', t.name) order by lower(t.name), t.id)
           filter (where t.id is not null), '[]') as teams
       from organisations o
       left join organisation_admins a on a.organisation_id = o.id and a.user_id = ${me}
       left join teams t on t.organisation_id = o.id
         and (a.user_id is not null or exists (select from team_members where team_id = t.id and user_id = ${me}))
       where a.user_id is not null or t.id is not null
-      group by o.id, a.user_id order by o.name, o.id`
+      group by o.id, a.user_id order by lower(o.name), o.id`
   })
 
   app.post('/api/organisations', async (request) => {
@@ -43,17 +43,17 @@ export function organisationRoutes(app: FastifyInstance, { sql, live, github }: 
       sql<{ id: string; name: string }[]>`select id, name from organisations where id = ${id}`,
       sql<OrganisationView['teams']>`
         select t.id, t.name, (select count(*)::int from team_members where team_id = t.id) as member_count
-        from teams t where t.organisation_id = ${id} order by t.name, t.id`,
+        from teams t where t.organisation_id = ${id} order by lower(t.name), t.id`,
       sql<OrganisationView['people']>`
         select ${personFields(sql)}, a.user_id is not null as is_admin,
-          array(select t.name from team_members m join teams t on t.id = m.team_id
-            where m.user_id = u.id and t.organisation_id = ${id} order by t.name) as teams
+          (select coalesce(json_agg(t.name order by lower(t.name)), '[]') from team_members m join teams t on t.id = m.team_id
+            where m.user_id = u.id and t.organisation_id = ${id}) as teams
         from users u
         left join organisation_admins a on a.user_id = u.id and a.organisation_id = ${id}
         where a.user_id is not null or exists (
           select from team_members m join teams t on t.id = m.team_id
           where m.user_id = u.id and t.organisation_id = ${id})
-        order by u.name, u.id`,
+        order by lower(u.name), u.id`,
     ])
     return { ...organisation!, teams, people }
   })
@@ -115,15 +115,15 @@ export function organisationRoutes(app: FastifyInstance, { sql, live, github }: 
       for (const { teamId } of teams) await tx`update teams set invite_code = ${newInviteCode()} where id = ${teamId}`
       return teams
     })
-    for (const { teamId } of left) live.changed(teamId)
+    for (const { teamId } of left) await live.changed(teamId)
     return {}
   })
 }
 
 /** Keeps at least one admin. */
 async function removeAdmin(tx: TransactionSql, id: string, userId: string) {
-  // Locks the organisation, so two admins can't remove each other at once.
-  await tx`select from organisations where id = ${id} for update`
+  // A write that changes nothing, so that two admins removing each other at once clash, and one fails.
+  await tx`update organisations set name = name where id = ${id}`
   await tx`delete from organisation_admins where organisation_id = ${id} and user_id = ${userId}`
   const [left] = await tx`select from organisation_admins where organisation_id = ${id} limit 1`
   if (!left) throw new HttpError(409, 'last_admin', 'An organisation needs at least one admin. Add another first.')

@@ -65,7 +65,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
       await tx`insert into columns ${tx(input.columns.map((c, position) => ({ ...c, position, retroId: retro!.id })))}`
       return retro!.id
     })
-    live.changed(teamId)
+    await live.changed(teamId)
     return { id }
   })
 
@@ -126,7 +126,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     requireFacilitator(retro, request.user.id)
     const input = parse(z.object({ title, meetingAt }), request.body)
     await sql`update retros set ${sql(input)} where id = ${retro.id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -134,14 +134,14 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     const retro = await retroFor(request.user.id, idFrom(request))
     requireFacilitator(retro, request.user.id)
     await sql`delete from retros where id = ${retro.id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
   app.post('/api/retros/:id/facilitate', async (request) => {
     const retro = await retroFor(request.user.id, idFrom(request))
     await sql`update retros set facilitator_id = ${request.user.id} where id = ${retro.id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -166,7 +166,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
         where id = ${retro.id} and exists (select from columns where id = ${step.columnId} and retro_id = ${retro.id})`
       if (moved.count === 0) throw notFound()
     }
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -179,7 +179,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
       select count(*)::int as count, coalesce(max(position) + 1, 0) as next from columns where retro_id = ${retro.id}`
     if (count >= MAX_COLUMNS) throw new HttpError(409, 'too_many', `A retro can have up to ${MAX_COLUMNS} columns.`)
     await sql`insert into columns ${sql({ ...input, position: next, retroId: retro.id })}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -188,11 +188,12 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     requireFacilitator(retro, request.user.id)
     requireOpen(retro)
     const { ids } = parse(z.object({ ids: z.array(z.uuid()).max(MAX_COLUMNS) }), request.body)
-    await sql`
-      update columns c set position = o.position
-      from unnest(${ids}::uuid[]) with ordinality as o (id, position)
-      where c.id = o.id and c.retro_id = ${retro.id}`
-    live.changed(retro.teamId)
+    await sql.begin(async (tx) => {
+      for (const [position, id] of ids.entries()) {
+        await tx`update columns set position = ${position} where id = ${id} and retro_id = ${retro.id}`
+      }
+    })
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -202,7 +203,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     requireFacilitator(retro, request.user.id)
     requireOpen(retro)
     await sql`update columns set ${sql(parse(column, request.body))} where id = ${id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -219,7 +220,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     if (removed.count === 0) {
       throw new HttpError(409, 'in_use', 'This column has comments, or is the only one, so it can’t be removed. You can rename it.')
     }
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -229,7 +230,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     requireOpen(retro)
     const input = parse(z.object({ body, anonymous: z.boolean().default(false) }), request.body)
     await sql`insert into comments ${sql({ ...input, columnId, authorId: request.user.id })}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -252,7 +253,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     const { retro, mine } = await commentFor(request.user.id, id)
     if (!mine) throw notYours()
     await sql`update comments set ${sql(parse(z.object({ body }), request.body))} where id = ${id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -262,7 +263,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     const { retro } = await commentFor(request.user.id, id)
     if (retro.phase !== 'discussing') throw new HttpError(409, 'not_started', "The meeting hasn't started yet.")
     await sql`update comments set ${sql(parse(z.object({ discussed: z.boolean() }), request.body))} where id = ${id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 
@@ -271,7 +272,7 @@ export function retroRoutes(app: FastifyInstance, { sql, live }: Context) {
     const { retro, mine } = await commentFor(request.user.id, id)
     if (!mine) throw notYours()
     await sql`delete from comments where id = ${id}`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return {}
   })
 }

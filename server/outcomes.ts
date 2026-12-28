@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Phase, RepoList } from '../shared/types.ts'
 import { requireMember } from './access.ts'
+import { retry } from './db.ts'
 import { type Context, HttpError, idFrom, notFound, parse } from './http.ts'
 
 const details = z.object({
@@ -51,7 +52,7 @@ export function outcomeRoutes(app: FastifyInstance, { sql, live, github }: Conte
     const outcome = await detailsFrom(request.body, retro.teamId)
     const [row] = await sql<{ id: string }[]>`
       insert into outcomes ${sql({ ...outcome, retroId, columnId })} returning id`
-    live.changed(retro.teamId)
+    await live.changed(retro.teamId)
     return row
   })
 
@@ -59,7 +60,7 @@ export function outcomeRoutes(app: FastifyInstance, { sql, live, github }: Conte
     const id = idFrom(request)
     const teamId = await teamOf(request.user.id, id)
     await sql`update outcomes set ${sql(await detailsFrom(request.body, teamId))} where id = ${id}`
-    live.changed(teamId)
+    await live.changed(teamId)
     return {}
   })
 
@@ -67,7 +68,7 @@ export function outcomeRoutes(app: FastifyInstance, { sql, live, github }: Conte
     const id = idFrom(request)
     const teamId = await teamOf(request.user.id, id)
     await sql`update outcomes set ${sql(parse(z.object({ done: z.boolean() }), request.body))} where id = ${id}`
-    live.changed(teamId)
+    await live.changed(teamId)
     return {}
   })
 
@@ -75,7 +76,7 @@ export function outcomeRoutes(app: FastifyInstance, { sql, live, github }: Conte
     const id = idFrom(request)
     const teamId = await teamOf(request.user.id, id)
     await sql`delete from outcomes where id = ${id}`
-    live.changed(teamId)
+    await live.changed(teamId)
     return {}
   })
 
@@ -98,21 +99,24 @@ export function outcomeRoutes(app: FastifyInstance, { sql, live, github }: Conte
       z.object({ repo: repoName, title: z.string().trim().min(1).max(256), body: z.string().max(10_000) }),
       request.body,
     )
-    await sql.begin(async (tx) => {
-      // Locked while GitHub answers, so two people can't both create one.
-      const [outcome] = await tx<{ issueUrl: string | null }[]>`
-        select issue_url from outcomes where id = ${id} for update`
-      if (!outcome) throw notFound()
-      if (outcome.issueUrl) throw new HttpError(409, 'has_issue', 'Someone has already created an issue for this.')
-      const created = await github.createIssue(request.user.id, repo, issue)
-      await tx`update outcomes set ${tx({
-        issueUrl: created.html_url,
-        issueNumber: created.number,
-        issueRepo: repo,
-      })} where id = ${id}`
-      await tx`update teams set issue_repo = ${repo} where id = ${teamId}`
-    })
-    live.changed(teamId)
+    // Claimed before asking GitHub, so two people can't both create one. A claim
+    // runs out, in case this stops before it can let go.
+    const claimed = await sql`
+      update outcomes set issue_claimed_at = now()
+      where id = ${id} and issue_url is null
+        and (issue_claimed_at is null or issue_claimed_at < now() - interval '1 minute')`
+    if (claimed.count === 0) throw new HttpError(409, 'has_issue', 'Someone has already created an issue for this.')
+    let created
+    try {
+      created = await github.createIssue(request.user.id, repo, issue)
+    } catch (error) {
+      await retry(() => sql`update outcomes set issue_claimed_at = null where id = ${id}`)
+      throw error
+    }
+    const saved = { issueUrl: created.html_url, issueNumber: created.number, issueRepo: repo }
+    await retry(() => sql`update outcomes set ${sql(saved)} where id = ${id}`)
+    await retry(() => sql`update teams set issue_repo = ${repo} where id = ${teamId}`)
+    await live.changed(teamId)
     return {}
   })
 }

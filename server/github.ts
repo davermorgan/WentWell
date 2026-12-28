@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { setTimeout as sleep } from 'node:timers/promises'
 import type { Repo } from '../shared/types.ts'
 import type { Config } from './config.ts'
-import type { Sql } from './db.ts'
+import { retry, type Sql } from './db.ts'
 import { HttpError } from './http.ts'
 
 interface Profile {
@@ -78,10 +79,10 @@ export class GitHub {
   }
 
   private async save(user: ReturnType<GitHub['userFrom']> & Partial<ReturnType<GitHub['encrypted']>>) {
-    const [row] = await this.sql<{ id: string }[]>`
+    const [row] = await retry(() => this.sql<{ id: string }[]>`
       insert into users ${this.sql(user)}
       on conflict (github_id) do update set ${this.sql(user)}
-      returning id`
+      returning id`)
     return row!.id
   }
 
@@ -150,21 +151,29 @@ export class GitHub {
 
   /** The user's token, refreshed when it's about to expire. */
   private async tokenFor(userId: string): Promise<string> {
-    // The row is locked because a refresh token only works once.
-    return this.sql.begin(async (tx) => {
-      const [row] = await tx<TokenRow[]>`
-        select access_token, refresh_token, token_expires_at from users where id = ${userId} for update`
-      if (!row?.accessToken) throw reconnect()
-      if (!row.tokenExpiresAt || row.tokenExpiresAt.getTime() > Date.now() + 60_000) {
-        return this.decrypt(row.accessToken)
-      }
-      const tokens = row.refreshToken
-        ? await this.requestTokens({ grant_type: 'refresh_token', refresh_token: this.decrypt(row.refreshToken) })
-        : null
-      if (!tokens) throw reconnect()
-      await tx`update users set ${tx(this.encrypted(tokens))} where id = ${userId}`
+    const row = await this.savedTokens(userId)
+    if (!row?.accessToken) throw reconnect()
+    if (!row.tokenExpiresAt || row.tokenExpiresAt.getTime() > Date.now() + 60_000) return this.decrypt(row.accessToken)
+    if (!row.refreshToken) throw reconnect()
+
+    const tokens = await this.requestTokens({ grant_type: 'refresh_token', refresh_token: this.decrypt(row.refreshToken) })
+    if (tokens) {
+      await retry(() => this.sql`update users set ${this.sql(this.encrypted(tokens))} where id = ${userId}`)
       return tokens.accessToken
-    })
+    }
+    // A refresh token only works once, so another request may have just used it: wait for what it got.
+    for (let wait = 0; wait < 10; wait++) {
+      await sleep(200)
+      const latest = await this.savedTokens(userId)
+      if (latest?.accessToken && latest.refreshToken !== row.refreshToken) return this.decrypt(latest.accessToken)
+    }
+    throw reconnect()
+  }
+
+  private async savedTokens(userId: string) {
+    const [row] = await this.sql<TokenRow[]>`
+      select access_token, refresh_token, token_expires_at from users where id = ${userId}`
+    return row
   }
 
   /** Null when GitHub says that the code or refresh token is no good. */

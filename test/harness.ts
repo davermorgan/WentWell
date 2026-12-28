@@ -18,14 +18,16 @@ export async function withDatabase(use: (url: string) => Promise<void>) {
 
 async function createDatabase() {
   const name = `wentwell_test_${crypto.randomUUID().replaceAll('-', '')}`
-  const admin = connect(DATABASE_URL)
+  const admin = connect({ url: DATABASE_URL })
   await admin.unsafe(`create database ${name}`)
+  // Clashing writes fail rather than wait their turn, as on Aurora DSQL.
+  await admin.unsafe(`alter database ${name} set default_transaction_isolation = 'repeatable read'`)
   const url = new URL(DATABASE_URL)
   url.pathname = name
   return {
     url: url.href,
     async drop() {
-      await admin.unsafe(`drop database ${name}`)
+      await admin.unsafe(`drop database ${name} with (force)`)
       await admin.end()
     },
   }
@@ -40,10 +42,10 @@ export async function createTeam(user: User, name = 'Platform') {
 /** A server on an empty database of its own, with a stand-in for GitHub. */
 export async function startServer(options: { creators?: string; tokensExpireIn?: number } = {}) {
   const database = await createDatabase()
-  const sql = connect(database.url)
+  const sql = connect({ url: database.url })
   await migrate(sql)
   const fake = await startFakeGitHub(0, { expiresIn: options.tokensExpireIn })
-  const config = loadConfig({
+  const env = {
     APP_URL: origin,
     DATABASE_URL: database.url,
     GITHUB_CLIENT_ID: 'test',
@@ -53,7 +55,8 @@ export async function startServer(options: { creators?: string; tokensExpireIn?:
     GITHUB_API_URL: `${fake.url}/api`,
     TOKEN_KEY: Buffer.alloc(32, 7).toString('base64'),
     ORGANISATION_CREATORS: options.creators ?? '*',
-  })
+  }
+  const config = loadConfig(env)
   const app = await buildApp(config, sql, { logger: false })
 
   /** Signs in through the whole flow, giving a function that calls the API as them. */
@@ -74,6 +77,7 @@ export async function startServer(options: { creators?: string; tokensExpireIn?:
 
   return {
     app,
+    env,
     sql,
     fake,
     signIn,

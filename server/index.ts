@@ -3,7 +3,7 @@ import { loadConfig } from './config.ts'
 import { connect, migrate } from './db.ts'
 
 const config = loadConfig(process.env)
-const sql = connect(config.DATABASE_URL)
+const sql = connect(config.database)
 await migrate(sql)
 const app = await buildApp(config, sql)
 await app.listen({ port: config.PORT, host: '0.0.0.0' })
