@@ -9,12 +9,17 @@
   "scripts": {
     "dev": "concurrently -k -n github,server,web \"node dev/fake-github.ts\" \"node --env-file=.env --watch server/index.ts\" \"vite\"",
     "build": "vite build",
+    "build:lambda": "vite build && node scripts/build-lambda.ts",
     "start": "node server/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "pnpm build:lambda && vitest run",
     "e2e": "vite build && playwright test"
   },
   "dependencies": {
+    "@aws-sdk/client-apigatewaymanagementapi": "^3.1197.0",
+    "@aws-sdk/client-ssm": "^3.1197.0",
+    "@aws-sdk/dsql-signer": "^3.1197.0",
+    "@fastify/aws-lambda": "^6.4.2",
     "@fastify/cookie": "^11.1.6",
     "@fastify/static": "^11.0.0",
     "@fastify/websocket": "^11.3.8",
@@ -33,6 +38,7 @@
     "@types/ws": "^8.18.2",
     "@vitejs/plugin-react": "^6.4.0",
     "concurrently": "^10.1.0",
+    "esbuild": "^0.28.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router": "^8.5.5",

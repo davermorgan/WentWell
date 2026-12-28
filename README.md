@@ -26,7 +26,7 @@ Ports are chosen to stay clear of other projects: 5183 for the web app, 3100 for
 | Command | What it does |
 | --- | --- |
 | `pnpm typecheck` | Checks types |
-| `pnpm test` | API tests, against the local Postgres (each file makes its own database) |
+| `pnpm test` | API and Lambda tests, against the local Postgres (each file makes its own database) |
 | `pnpm e2e` | A whole retro with two people in real browsers |
 
 ## Set up GitHub
@@ -39,14 +39,16 @@ WentWell signs people in, and creates issues as them, with a [GitHub App](https:
 4. **Where can it be installed:** any account, if your teams or repos are outside your own.
 5. Create a client secret, and install the app on the repos that should get issues.
 
-## Deploy it
+## Where it runs
 
-It's one container (`Dockerfile`) and a Postgres database. Run **one copy** of the container: live updates are held in memory. The database schema is updated on start. `/healthz` says whether it's up.
+On AWS, without any servers that are always on: see [docs/architecture.md](docs/architecture.md). `pnpm build:lambda` puts everything the Lambda functions need in `build/lambda`.
 
 | Variable | |
 | --- | --- |
 | `APP_URL` | The address people use, e.g. `https://wentwell.app`. Has to be HTTPS outside development |
-| `DATABASE_URL` | Postgres connection string |
+| `DATABASE_URL` or `DSQL_HOST` | A Postgres connection string, or an Aurora DSQL cluster's address |
+| `LIVE_URL`, `LIVE_CALLBACK_URL` | On AWS: the WebSocket API's public `wss://` address, and its address for sending to connections |
+| `SECRETS_PATH` | On AWS: where in Parameter Store to find the variables that are secret |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | From the GitHub App |
 | `GITHUB_APP_SLUG` | The app's name in its GitHub address |
 | `TOKEN_KEY` | Encrypts GitHub tokens in the database: `openssl rand -base64 32`. Changing it means everyone signs in again |

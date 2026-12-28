@@ -1,40 +1,43 @@
 import type { WebSocket } from 'ws'
+import type { Config } from './config.ts'
 
 /**
  * Tells everyone looking at a team that something changed. Only that: what each
  * person may see differs, so browsers fetch their own view through the API.
- * Held in memory, so WentWell runs as one server process.
  */
-export class Live {
+export interface Live {
+  /** Never fails: a missed update isn't a reason to refuse the change. */
+  changed(teamId: string): Promise<void>
+  /** Where a browser connects to hear about a team it may read. */
+  url(teamId: string): string
+  close(): void
+}
+
+/** Holds the connections itself, for the one server that development and tests run. */
+export class LocalLive implements Live {
+  private config: Config
   private teams = new Map<string, Set<WebSocket>>()
-  private answered = new WeakSet<WebSocket>()
-  private timer = setInterval(() => this.ping(), 30_000).unref()
+
+  constructor(config: Config) {
+    this.config = config
+  }
+
+  url(teamId: string) {
+    return `${this.config.APP_URL.replace(/^http/, 'ws')}/api/teams/${teamId}/socket`
+  }
 
   join(teamId: string, socket: WebSocket) {
     const sockets = this.teams.get(teamId) ?? new Set()
     this.teams.set(teamId, sockets.add(socket))
-    this.answered.add(socket)
-    socket.on('pong', () => this.answered.add(socket))
     socket.on('error', () => socket.terminate())
-    socket.on('close', () => {
-      sockets.delete(socket)
-      if (sockets.size === 0 && this.teams.get(teamId) === sockets) this.teams.delete(teamId)
-    })
+    socket.on('close', () => sockets.delete(socket))
   }
 
-  changed(teamId: string) {
+  async changed(teamId: string) {
     for (const socket of this.teams.get(teamId) ?? []) socket.send('changed')
   }
 
-  /** Keeps connections open through proxies, and drops dead ones. */
-  private ping() {
-    for (const socket of [...this.teams.values()].flatMap((sockets) => [...sockets])) {
-      if (!this.answered.delete(socket)) socket.terminate()
-      else socket.ping()
-    }
-  }
-
   close() {
-    clearInterval(this.timer)
+    for (const socket of [...this.teams.values()].flatMap((sockets) => [...sockets])) socket.terminate()
   }
 }

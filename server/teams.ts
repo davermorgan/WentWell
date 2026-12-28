@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type { Member, Outcome, RetroSummary, TeamSummary, TeamView } from '../shared/types.ts'
 import { requireManager, requireMember, requireReader } from './access.ts'
 import type { Sql } from './db.ts'
+import { LocalLive } from './live.ts'
 import { type Context, HttpError, idFrom, notFound, parse } from './http.ts'
 
 export const newInviteCode = () => randomBytes(18).toString('base64url')
@@ -21,7 +22,7 @@ export function membersOf(sql: Sql, teamId: string) {
   return sql<Member[]>`
     select ${personFields(sql)}, m.role
     from team_members m join users u on u.id = m.user_id
-    where m.team_id = ${teamId} order by u.name, u.id`
+    where m.team_id = ${teamId} order by lower(u.name), u.id`
 }
 
 export const outcomeFields = (sql: Sql) => sql`
@@ -65,7 +66,7 @@ export function teamRoutes(app: FastifyInstance, { sql, live, github }: Context)
     const id = idFrom(request)
     await requireManager(sql, id, request.user.id)
     await sql`update teams set invite_code = ${newInviteCode()} where id = ${id}`
-    live.changed(id)
+    await live.changed(id)
     return {}
   })
 
@@ -77,7 +78,7 @@ export function teamRoutes(app: FastifyInstance, { sql, live, github }: Context)
     const added = await sql`
       insert into team_members ${sql({ teamId, userId, role: 'member' })} on conflict do nothing`
     if (added.count === 0) throw new HttpError(409, 'already_in', `${login} is already in the team.`)
-    live.changed(teamId)
+    await live.changed(teamId)
     return {}
   })
 
@@ -86,7 +87,7 @@ export function teamRoutes(app: FastifyInstance, { sql, live, github }: Context)
     await requireManager(sql, id, request.user.id)
     const { role } = parse(z.object({ role: z.enum(['admin', 'member']) }), request.body)
     await sql`update team_members set role = ${role} where team_id = ${id} and user_id = ${idFrom(request, 'userId')}`
-    live.changed(id)
+    await live.changed(id)
     return {}
   })
 
@@ -101,7 +102,7 @@ export function teamRoutes(app: FastifyInstance, { sql, live, github }: Context)
       await tx`delete from team_members where team_id = ${id} and user_id = ${userId}`
       if (!leaving) await tx`update teams set invite_code = ${newInviteCode()} where id = ${id}`
     })
-    live.changed(id)
+    await live.changed(id)
     return {}
   })
 
@@ -118,12 +119,19 @@ export function teamRoutes(app: FastifyInstance, { sql, live, github }: Context)
     await sql`
       insert into team_members ${sql({ teamId: team.id, userId: request.user.id, role: 'member' })}
       on conflict do nothing`
-    live.changed(team.id)
+    await live.changed(team.id)
     return team
   })
 
+  app.get('/api/teams/:id/live', async (request) => {
+    const id = idFrom(request)
+    await requireReader(sql, id, request.user.id)
+    return { url: live.url(id) }
+  })
+
+  if (!(live instanceof LocalLive)) return
   app.get(
-    '/api/teams/:id/live',
+    '/api/teams/:id/socket',
     { websocket: true, preValidation: async (request) => void (await requireReader(sql, idFrom(request), request.user.id)) },
     (socket, request) => live.join(idFrom(request), socket),
   )

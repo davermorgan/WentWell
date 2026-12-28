@@ -77,6 +77,7 @@ describe('teams', () => {
     const comment = (await view(ada, retroId)).columns[0]!.comments[0]!.id
     const calls: Parameters<User['call']>[] = [
       ['GET', `/teams/${teamId}`],
+      ['GET', `/teams/${teamId}/live`],
       ['GET', `/teams/${teamId}/repos`],
       ['POST', `/teams/${teamId}/invite`],
       ['POST', `/teams/${teamId}/retros`, { title: 'x', columns: [{ title: 'x' }] }],
@@ -370,14 +371,15 @@ describe('live updates', () => {
     const teamId = await team()
     await server.app.ready()
     const headers = (user: User) => ({ headers: { cookie: `session=${user.session}`, origin: 'http://localhost:5183' } })
-    const socket: WebSocket = await server.app.injectWS(`/api/teams/${teamId}/live`, headers(bo))
+    expect((await bo.call('GET', `/teams/${teamId}/live`)).body.url).toBe(`ws://localhost:5183/api/teams/${teamId}/socket`)
+    const socket: WebSocket = await server.app.injectWS(`/api/teams/${teamId}/socket`, headers(bo))
     const message = new Promise((resolve) => socket.once('message', (data) => resolve(String(data))))
     await retro(teamId)
     expect(await message).toBe('changed')
     socket.terminate()
-    await expect(server.app.injectWS(`/api/teams/${teamId}/live`, headers(cy))).rejects.toThrow('404')
+    await expect(server.app.injectWS(`/api/teams/${teamId}/socket`, headers(cy))).rejects.toThrow('404')
     await expect(
-      server.app.injectWS(`/api/teams/${teamId}/live`, { headers: { cookie: `session=${bo.session}`, origin: 'https://evil.example' } }),
+      server.app.injectWS(`/api/teams/${teamId}/socket`, { headers: { cookie: `session=${bo.session}`, origin: 'https://evil.example' } }),
     ).rejects.toThrow('403')
   })
 })

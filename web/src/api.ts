@@ -12,7 +12,19 @@ export class ApiError extends Error {
 /** It was deleted, or this person lost access: don't go on showing the copy from before. */
 export const isGone = (error: Error | null) => error instanceof ApiError && error.code === 'not_found'
 
+/** `busy` means someone else changed the same thing at the same moment and nothing was saved, so it's safe to try again. */
 export async function api<T = unknown>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await request<T>(path, method, body)
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'busy' || attempt === 4) throw error
+      await new Promise((resolve) => setTimeout(resolve, Math.random() * 100 * 2 ** attempt))
+    }
+  }
+}
+
+async function request<T>(path: string, method: string, body: unknown): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method,
     headers: body === undefined ? undefined : { 'content-type': 'application/json' },
@@ -46,32 +58,42 @@ export function useLive(teamId: string | undefined) {
 
   useEffect(() => {
     if (!teamId) return
-    let socket: WebSocket
+    let socket: WebSocket | undefined
     let timer: number | undefined
     let failures = 0
     let stopped = false
     const refresh = () => client.invalidateQueries()
 
-    const connect = () => {
-      socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/api/teams/${teamId}/live`)
+    const failed = () => {
+      if (stopped) return
+      failures++
+      if (failures > 1) setConnected(false)
+      timer = window.setTimeout(connect, Math.min(500 * 2 ** failures, 15_000))
+    }
+
+    const connect = async () => {
+      const live = await api<{ url: string }>(`/teams/${teamId}/live`).catch(() => null)
+      if (stopped) return
+      if (!live) return failed()
+      socket = new WebSocket(live.url)
       socket.onopen = () => {
         failures = 0
         setConnected(true)
         refresh() // For anything missed while disconnected.
       }
       socket.onmessage = refresh
-      socket.onclose = () => {
-        if (stopped) return
-        failures++
-        if (failures > 1) setConnected(false)
-        timer = window.setTimeout(connect, Math.min(500 * 2 ** failures, 15_000))
-      }
+      socket.onclose = failed
     }
-    connect()
+    void connect()
+    // API Gateway closes connections that are quiet for 10 minutes.
+    const awake = window.setInterval(() => {
+      if (socket?.readyState === WebSocket.OPEN) socket.send('awake')
+    }, 5 * 60_000)
     return () => {
       stopped = true
       window.clearTimeout(timer)
-      socket.close()
+      window.clearInterval(awake)
+      socket?.close()
     }
   }, [teamId, client])
 
