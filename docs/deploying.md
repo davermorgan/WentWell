@@ -32,7 +32,7 @@ On the very first deploy, the functions answer 503 until step 4 is done.
 
 Do these in order. Setting `TF_STATE_BUCKET` comes last, because that's what turns the deploys on.
 
-The commands use bash and the `gh` and `aws` command lines.
+The commands use the `gh`, `aws` and `terraform` command lines. They're written for bash (macOS, Linux, or Git Bash on Windows). Where PowerShell needs something different, a PowerShell version follows. The others work in either.
 
 ### 1. The domain on Cloudflare
 
@@ -54,7 +54,7 @@ aws configure sso --profile wentwell
 
 It asks:
 
-1. **SSO session name.** If `~/.aws/config` already has an `[sso-session <name>]` for this organisation's Identity Center, give that name. The CLI reuses its start URL and region. Otherwise, give a new name, then the start URL from Identity Center's settings, its region, and `sso:account:access` for the scopes.
+1. **SSO session name.** If `~/.aws/config` (on Windows, `%USERPROFILE%\.aws\config`) already has an `[sso-session <name>]` for this organisation's Identity Center, give that name. The CLI reuses its start URL and region. Otherwise, give a new name, then the start URL from Identity Center's settings, its region, and `sso:account:access` for the scopes.
 2. A browser opens for you to sign in and approve.
 3. **Account:** `wentwell`. **Role:** `AdministratorAccess`.
 4. **Default client Region:** `eu-west-2`. **Output format:** `json`.
@@ -76,14 +76,32 @@ AWS_PROFILE=wentwell terraform init
 AWS_PROFILE=wentwell terraform apply
 ```
 
+In PowerShell, make `terraform.tfvars` with `Set-Content`, not `echo … >`. Windows PowerShell's `>` writes UTF-16, which Terraform can't read. You can also make the file in your editor.
+
+```powershell
+cd infra/bootstrap
+Set-Content -Encoding ascii terraform.tfvars 'budget_emails = ["you@example.com"]'
+$env:AWS_PROFILE = 'wentwell'
+terraform init
+terraform apply
+```
+
+The plan should only create things: the bucket and its settings, the OIDC provider, three roles and the budget.
+
 The state stays in `infra/bootstrap/terraform.tfstate`, which isn't committed. Keep a copy somewhere safe.
 
-Set three of the four outputs as repository variables now. Leave `TF_STATE_BUCKET` until step 8:
+Set three of the four outputs as repository variables now, still in `infra/bootstrap`. Leave `TF_STATE_BUCKET` until step 8:
 
 ```bash
 for name in AWS_PLAN_ROLE_ARN AWS_DEV_ROLE_ARN AWS_LIVE_ROLE_ARN; do
   gh variable set "$name" --body "$(terraform output -raw "$name")"
 done
+```
+
+```powershell
+foreach ($name in 'AWS_PLAN_ROLE_ARN', 'AWS_DEV_ROLE_ARN', 'AWS_LIVE_ROLE_ARN') {
+  gh variable set $name --body (terraform output -raw $name)
+}
 ```
 
 ### 4. GitHub environments
@@ -95,6 +113,16 @@ repo=davermorgan/WentWell
 for environment in dev live; do
   gh api -X PUT "repos/$repo/environments/$environment" --input - <<<'{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}'
 done
+gh api -X POST "repos/$repo/environments/dev/deployment-branch-policies" -f name=main -f type=branch
+gh api -X POST "repos/$repo/environments/live/deployment-branch-policies" -f name='v*' -f type=tag
+```
+
+```powershell
+$repo = 'davermorgan/WentWell'
+foreach ($environment in 'dev', 'live') {
+  '{"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}' |
+    gh api -X PUT "repos/$repo/environments/$environment" --input -
+}
 gh api -X POST "repos/$repo/environments/dev/deployment-branch-policies" -f name=main -f type=branch
 gh api -X POST "repos/$repo/environments/live/deployment-branch-policies" -f name='v*' -f type=tag
 ```
@@ -144,6 +172,18 @@ for environment in dev live; do
   aws ssm put-parameter --profile wentwell --region eu-west-2 --type SecureString \
     --name "/wentwell-$environment/TOKEN_KEY" --value "$(openssl rand -base64 32)"
 done
+```
+
+```powershell
+foreach ($environment in 'dev', 'live') {
+  $secret = Read-Host "$environment GitHub App client secret" -AsSecureString
+  aws ssm put-parameter --profile wentwell --region eu-west-2 --type SecureString `
+    --name "/wentwell-$environment/GITHUB_CLIENT_SECRET" --value ([Net.NetworkCredential]::new('', $secret).Password)
+  $key = New-Object byte[] 32
+  [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($key)
+  aws ssm put-parameter --profile wentwell --region eu-west-2 --type SecureString `
+    --name "/wentwell-$environment/TOKEN_KEY" --value ([Convert]::ToBase64String($key))
+}
 ```
 
 `TOKEN_KEY` encrypts people's GitHub tokens in the database. If it changes, everyone has to sign in again.
